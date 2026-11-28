@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}账本流水 · {{ s.scenario.name }}{% endblock %}
+{% block content %}
+<div class="panel">
+  <h2>账本流水（带符号，整数聪）</h2>
+  <p class="muted small" style="margin-top:0">
+    这是余额的唯一累加来源：<b>余额 = Σ 本页 sats</b>。
+    奖励成熟记正向“分成入账”；换链 / 提门槛使奖励失效记负向“扣回/调整”；
+    付款记负向“付款”。已付款本身不会被删除，多付会以负余额形式保留并抵扣后续分成。
+  </p>
+  {% if s.journal %}
+  <div class="table-scroll">
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>流水#</th><th>操作#</th><th>时间 (UTC)</th><th>矿工</th>
+        <th>类型</th><th>关联块</th><th>说明</th>
+        <th class="num">发生额（聪）</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for j in s.journal %}
+      <tr>
+        <td class="mono">{{ j.id }}</td>
+        <td class="mono muted">#{{ j.op_id if j.op_id is not none else '—' }}</td>
+        <td class="small mono">{{ j.created_at }}</td>
+        <td>#{{ j.miner_no }} {{ j.miner_name }}</td>
+        <td>
+          {% if j.kind == 'reward' %}<span class="badge ok">{{ KIND_LABELS[j.kind] }}</span>
+          {% elif j.kind == 'clawback' %}<span class="badge bad">{{ KIND_LABELS[j.kind] }}</span>
+          {% else %}<span class="badge info">{{ KIND_LABELS[j.kind] }}</span>{% endif %}
+        </td>
+        <td class="mono">{{ j.block_label or '—' }}</td>
+        <td class="small muted">{{ j.detail }}</td>
+        <td class="num"><b class="{{ 'pos-text' if j.sats > 0 else 'neg-text' }}">{{ j.sats|ssats }}</b></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr class="total">
+        <td colspan="7">流水合计（= 全体矿工余额合计）</td>
+        <td class="num {{ 'pos-text' if s.totals.balance > 0 else ('neg-text' if s.totals.balance < 0 else '') }}">
+          {{ s.totals.balance|ssats }}
+        </td>
+      </tr>
+    </tfoot>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">暂无账本流水。</p>
+  {% endif %}
+</div>
+{% endblock %}

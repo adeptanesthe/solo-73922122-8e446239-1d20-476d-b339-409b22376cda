@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}样例分叉 · 矿池结算演练台{% endblock %}
+{% block content %}
+<div class="panel">
+  <h2>选择一组可切换的样例分叉</h2>
+  <p class="muted" style="margin-top:0">
+    每个样例拥有独立的区块树、份额、参数与账本状态；进入后可随时切换链尖、调整确认门槛 K 与份额数 N、
+    模拟付款并观察换链后的扣回与负余额。不同样例之间互不影响，样例页内可一键重置。
+  </p>
+</div>
+
+<div class="home-grid">
+  {% for sc in scenarios %}
+  <a class="scenario-card" href="{{ url_for('web.overview', code=sc.code) }}">
+    <h3>{{ sc.name }}</h3>
+    <div class="sub">{{ sc.subtitle }}</div>
+    <p class="small" style="color:#475569">{{ sc.description }}</p>
+    <div class="pillrow">
+      <span class="badge info">默认 K={{ sc.default_k }}</span>
+      <span class="badge info">N={{ sc.default_n }}</span>
+      <span class="badge gray">默认链尖 {{ sc.default_tip_label }}</span>
+    </div>
+    <div class="small" style="margin-top:8px">进入演练 →</div>
+  </a>
+  {% endfor %}
+</div>
+{% endblock %}

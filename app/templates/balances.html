@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_macros.html" import balance_table %}
+{% block title %}余额与付款 · {{ s.scenario.name }}{% endblock %}
+{% block content %}
+<div class="panel">
+  <h2>矿工余额与模拟付清</h2>
+  <p class="muted small" style="margin-top:0">
+    “付清”会按该矿工当前余额生成一笔全额付款并记负向流水，付款后余额为 0；
+    若余额 ≤ 0，付款被拒绝（余额不变），拒绝记录仍出现在
+    <a href="{{ url_for('web.payments_page', code=s.scenario.code) }}">付款流水</a>。
+  </p>
+  {{ balance_table(s) }}
+  <div style="margin-top:14px">
+    <form method="post" action="{{ url_for('web.ui_pay_all', code=s.scenario.code) }}"
+          onsubmit="return confirm('将对所有余额 > 0 的矿工全额付款，确定？');">
+      <input type="hidden" name="next" value="{{ request.path }}">
+      <button class="btn">💰 一键付清所有正余额</button>
+    </form>
+  </div>
+  <p style="margin-top:14px">
+    <span class="invariant {{ 'ok' if s.invariant_ok else 'bad' }}">
+      {% if s.invariant_ok %}✓ 账本一致：余额 = 流水合计 = 活跃分成 − 已付款{% else %}✗ 账本不变量不一致{% endif %}
+    </span>
+  </p>
+</div>
+
+<div class="panel">
+  <h2>合成份额登记（共 {{ s.shares|length }} 份，每份等权 1 票）</h2>
+  <div class="table-scroll">
+  <table class="grid" style="max-width:760px">
+    <thead><tr><th>份额序号</th><th>所属矿工编号</th></tr></thead>
+    <tbody>
+      <tr>
+        <td colspan="2">
+          <div style="display:flex;flex-wrap:wrap;gap:5px">
+            {% for sh in s.shares %}
+              <span class="badge gray mono" title="seq={{ sh.seq }}">#{{ sh.seq }}→矿{{ sh.miner_no }}</span>
+            {% endfor %}
+          </div>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endblock %}

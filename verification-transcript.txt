@@ -1,0 +1,45 @@
+== 目标 http://127.0.0.1:8766 ==
+[PASS] 初始余额 400/300/300
+[PASS] 初始账本不变量
+[PASS] 一键付清 1000 聪
+[PASS] 付款后余额全 0
+[PASS] 零余额付款返回 409
+[PASS] 拒绝尝试进入付款流水且余额不变
+[PASS] 切 C3 后余额 -267/-200/-200
+[PASS] 切 C5 后余额 -107/-85/-125
+[PASS] 多付额 107/85/125，合计 317
+[PASS] 负余额阶段无可领金额
+[PASS] 切回 A3 后余额恢复为 0（不重复入账）
+[PASS] 付款记录仍为 4 条（3 已付 + 1 拒绝）
+[PASS] 账本不变量始终成立
+[PASS] M1 不足 N 全取 + 编号决胜 -> 4/3/3
+[PASS] M2 倒数 N 份 -> 4/3/7
+[PASS] 页面 / 含 “样例”
+[PASS] 页面 /scenario/reorg 含 “区块树”
+[PASS] 页面 /scenario/reorg/blocks 含 “逐块分成”
+[PASS] 页面 /scenario/reorg/balances 含 “矿工余额”
+[PASS] 页面 /scenario/reorg/payments 含 “付款流水”
+[PASS] 页面 /scenario/reorg/journal 含 “账本流水”
+[PASS] 页面 /scenario/reorg/ops 含 “一致操作顺序”
+[PASS] 页面 /scenario/math/blocks 含 “余数”
+[PASS] 并发 144 个写请求无 5xx/400（实际状态 {200, 409}）
+[PASS] 并发后 reorg 账本不变量成立
+[PASS] 并发后 triple 账本不变量成立
+[PASS] 操作顺序号单调可查
+
+== 结果：27 通过，0 失败 ==
+
+############################################################
+# pytest (24 cases, incl. 10-thread HTTP + engine concurrency)
+############################################################
+........................                                                 [100%]
+24 passed in 8.01s
+
+############################################################
+# multi-process SQLite stress (separate memory locks)
+############################################################
+scenario=reorg invariant_ok=True ops=85
+scenario=math invariant_ok=True ops=1
+scenario=triple invariant_ok=True ops=17
+sqlite integrity_check = ok
+== 多进程压测 PASS：4 进程 x 25 操作 = 100 次写 ==

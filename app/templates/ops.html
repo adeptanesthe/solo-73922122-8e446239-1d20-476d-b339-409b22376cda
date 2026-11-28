@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}操作顺序 · {{ s.scenario.name }}{% endblock %}
+{% block content %}
+<div class="panel">
+  <h2>一致操作顺序</h2>
+  <p class="muted small" style="margin-top:0">
+    每个写操作（选链尖 / 改 K,N / 付款 / 重置）在
+    <span class="mono">threading 写锁 + SQLite BEGIN IMMEDIATE</span>
+    的同一临界区内完成“读状态 → 计算 → 写账本”，提交后在此留下单调递增的操作号。
+    多个页面/并发请求同时操作时，效果等价于按操作号顺序串行执行。
+  </p>
+  {% if s.ops %}
+  <div class="table-scroll">
+  <table class="grid">
+    <thead>
+      <tr><th>操作号</th><th>时间 (UTC)</th><th>类型</th><th>结果</th><th>参数</th><th>信息</th></tr>
+    </thead>
+    <tbody>
+      {% for o in s.ops %}
+      <tr>
+        <td class="mono"><b>#{{ o.id }}</b></td>
+        <td class="small mono">{{ o.created_at }}</td>
+        <td><span class="badge info">{{ o.kind }}</span></td>
+        <td>
+          {% if o.status == 'applied' %}<span class="badge ok">applied</span>
+          {% else %}<span class="badge bad">{{ o.status }}</span>{% endif %}
+        </td>
+        <td class="small mono muted" style="max-width:280px;word-break:break-all">{{ o.payload }}</td>
+        <td class="small">{{ o.message }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="muted">暂无操作记录。</p>{% endif %}
+</div>
+{% endblock %}

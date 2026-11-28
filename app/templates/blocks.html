@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}逐块分成 · {{ s.scenario.name }}{% endblock %}
+{% block content %}
+
+<div class="panel">
+  <h2>逐块分成明细</h2>
+  <p class="muted small" style="margin-top:0">
+    下列金额按当前参数 N={{ s.n }} 实时试算（整数聪）。每个奖励块记录自己的出块截止号，
+    取序号 <span class="mono">[max(1, 截止号−N+1), 截止号]</span> 内实际存在的份额；不足 N 份全取。
+    分配先向下取整，剩余聪按余数降序、同余数按矿工编号升序各补 1 聪。
+    “入账状态”显示账本中该块分成是否已生效 / 已因换链扣回。
+  </p>
+</div>
+
+{% for b in reward_blocks %}
+{% set p = b.preview %}
+<div class="split-card" id="block-{{ b.id }}">
+  <div class="split-head">
+    <span class="title">🧱 {{ b.label }}</span>
+    <span class="kv">高度 <b>{{ b.height }}</b></span>
+    <span class="kv">奖励 <b class="mono">{{ b.reward_sats|sats }}</b> 聪</span>
+    <span class="kv">份额截止号 <b class="mono">#{{ b.cutoff }}</b></span>
+    {% if b.on_chain %}
+      {% if b.mature %}
+        <span class="badge ok">当前主链 · 确认数 {{ b.confirmations }} ≥ K={{ s.k }} · 已分账</span>
+      {% else %}
+        <span class="badge warn">当前主链 · 确认数 {{ b.confirmations }} / {{ s.k }} · 未成熟</span>
+      {% endif %}
+    {% else %}
+      <span class="badge gray">不在所选链尖的主链上</span>
+    {% endif %}
+    {% if b.settlement_status == 'active' %}
+      <span class="badge ok">账本：active</span>
+    {% elif b.settlement_status == 'reversed' %}
+      <span class="badge bad">账本：已扣回 reversed</span>
+    {% else %}
+      <span class="badge gray">账本：尚未入账</span>
+    {% endif %}
+    {% if b.note %}<span class="small muted">{{ b.note }}</span>{% endif %}
+  </div>
+  <div class="split-body">
+    <p style="margin:0 0 10px">
+      <span class="formula">
+        窗口 seq {{ p.window_start if p.window_start is not none else '—' }}..{{ p.window_end }}
+        ，请求 {{ p.wanted_count }} 份{{ '（不足 N，全部取用）' if p.is_short_window else '' }}
+        ，实际权重 W={{ p.total_weight }}；待补齐 leftover={{ p.leftover }} 聪
+      </span>
+    </p>
+    <div class="table-scroll">
+    <table class="grid">
+      <thead>
+        <tr>
+          <th>矿工编号</th><th>矿工</th>
+          <th class="num">窗口内份额 c</th>
+          <th class="num">精确占比所得 R·c/W</th>
+          <th class="num">向下取整</th>
+          <th class="num">余数 (R·c) mod W</th>
+          <th class="num">补齐</th>
+          <th class="num">最终分成（聪）</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in p.rows %}
+        <tr>
+          <td class="mono">#{{ r.miner_no }}</td>
+          <td>{{ r.name }}</td>
+          <td class="num">{{ r.count }}</td>
+          <td class="num mono small">{{ r.exact_text }} <span class="muted">({{ r.numerator }}/{{ r.denominator }})</span></td>
+          <td class="num">{{ r.floor_amount|sats }}</td>
+          <td class="num">{{ r.remainder }}</td>
+          <td class="num">{% if r.extra %}<span class="badge info">+1</span>{% else %}—{% endif %}</td>
+          <td class="num"><b>{{ r.amount|sats }}</b></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr class="total">
+          <td colspan="2">合计</td>
+          <td class="num">{{ p.total_weight }}</td>
+          <td></td><td class="num">{{ (p.rows | sum(attribute='floor_amount'))|sats }}</td>
+          <td></td><td class="num">{{ p.leftover }}</td>
+          <td class="num">{{ p.rows | sum(attribute='amount') | sats }}</td>
+        </tr>
+      </tfoot>
+    </table>
+    </div>
+  </div>
+</div>
+{% else %}
+<div class="panel"><p class="muted">该样例没有奖励块。</p></div>
+{% endfor %}
+
+{% endblock %}

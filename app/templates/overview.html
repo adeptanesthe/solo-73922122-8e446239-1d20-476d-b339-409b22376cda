@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% from "_macros.html" import tree, balance_table %}
+{% block title %}{{ s.scenario.name }} · 结算总览{% endblock %}
+{% block content %}
+
+<div class="panel">
+  <div style="display:flex;justify-content:space-between;gap:14px;align-items:flex-start;flex-wrap:wrap">
+    <div style="max-width:820px">
+      <h2 style="margin-bottom:4px">{{ s.scenario.name }}</h2>
+      <div class="muted" style="margin-bottom:8px">{{ s.scenario.subtitle }}</div>
+      <p class="small" style="margin:0;color:#475569">{{ s.scenario.description }}</p>
+    </div>
+    <form method="post" action="{{ url_for('web.ui_reset', code=s.scenario.code) }}"
+          onsubmit="return confirm('确定把本样例恢复到初始合成状态？本场景的付款与操作记录会被清空。');">
+      <input type="hidden" name="next" value="{{ url_for('web.overview', code=s.scenario.code) }}">
+      <button class="btn danger sm">↺ 重置本样例</button>
+    </form>
+  </div>
+</div>
+
+<div class="cards">
+  <div class="card">
+    <div class="label">当前链尖</div>
+    <div class="value" style="font-size:19px">{{ s.state.tip_label }} <span class="muted" style="font-size:13px">高度 {{ s.tip_height }}</span></div>
+    <div class="foot">确认门槛 K={{ s.k }}（含本块）· N={{ s.n }} 份</div>
+  </div>
+  <div class="card">
+    <div class="label">当前成熟块分成总额</div>
+    <div class="value">{{ s.totals.active_gross|sats }}</div>
+    <div class="foot">聪（主链且确认数 ≥ K 的奖励块）</div>
+  </div>
+  <div class="card">
+    <div class="label">已付总额</div>
+    <div class="value">{{ s.totals.paid|sats }}</div>
+    <div class="foot">聪（成功付款流水合计）</div>
+  </div>
+  <div class="card">
+    <div class="label">待领余额合计</div>
+    <div class="value pos">{{ s.totals.claimable|sats }}</div>
+    <div class="foot">所有正余额之和</div>
+  </div>
+  <div class="card">
+    <div class="label">已多付合计</div>
+    <div class="value neg">{{ s.totals.overpaid|sats if s.totals.overpaid else '0' }}</div>
+    <div class="foot">所有负余额绝对值之和</div>
+  </div>
+</div>
+
+<p>
+  <span class="invariant {{ 'ok' if s.invariant_ok else 'bad' }}">
+    {% if s.invariant_ok %}✓ 账本一致：Σ流水 = 当前分成 − 已付款{% else %}✗ 账本不变量校验失败，请重置样例{% endif %}
+  </span>
+</p>
+
+<div class="panel">
+  <h2>参数设定</h2>
+  <form class="toolbar" method="post" action="{{ url_for('web.ui_settings', code=s.scenario.code) }}">
+    <input type="hidden" name="next" value="{{ request.path }}">
+    <div class="field">
+      <label for="k">确认门槛 K（含本块，≥1）</label>
+      <input id="k" name="k" type="number" min="1" value="{{ s.k }}">
+    </div>
+    <div class="field">
+      <label for="n">每份奖励倒数的份额数 N</label>
+      <input id="n" name="n" type="number" min="1" value="{{ s.n }}">
+    </div>
+    <button class="btn">设定并重新对账</button>
+    <span class="small muted">
+      确认数 = 链尖高度 − 块高度 + 1；份额窗口 = 序号 [max(1, 截止号−N+1), 截止号]，不足 N 份全取。
+    </span>
+  </form>
+</div>
+
+<div class="panel">
+  <h2>合成区块树与链尖选择</h2>
+  <div class="tree">{{ tree(s.tree, s) }}</div>
+</div>
+
+<div class="panel">
+  <h2>矿工余额与模拟付款</h2>
+  {{ balance_table(s) }}
+  <div style="margin-top:12px">
+    <form method="post" action="{{ url_for('web.ui_pay_all', code=s.scenario.code) }}"
+          onsubmit="return confirm('将对所有余额 &gt; 0 的矿工按当前余额全额付款，确定？');">
+      <input type="hidden" name="next" value="{{ request.path }}">
+      <button class="btn">💰 一键付清所有正余额</button>
+      <span class="small muted">只付正余额矿工；若全员余额 ≤ 0，整笔操作被拒绝并记录在“操作顺序”。</span>
+    </form>
+  </div>
+</div>
+
+{% endblock %}

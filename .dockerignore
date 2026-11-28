@@ -1,0 +1,13 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.git/
+.gitignore
+*.db
+*.db-wal
+*.db-shm
+data/
+verification-transcript.txt
+.DS_Store

@@ -1,0 +1,95 @@
+{# 递归渲染区块树 #}
+{% macro tree(nodes, s) %}
+<ul>
+  {% for n in nodes %}
+  <li>
+    <div class="node {{ 'tip' if n.id == s.state.tip_block_id }} {{ 'mature' if n.mature and n.reward_sats > 0 }} {{ 'offchain' if not n.on_chain }}">
+      <span class="lbl">{{ n.label }}</span>
+      <span class="meta">高度 {{ n.height }}</span>
+      {% if n.reward_sats > 0 %}
+        <span class="badge info" title="整数聪奖励，截止号 {{ n.cutoff }}">🎁 {{ n.reward_sats|sats }} 聪 · 截止 #{{ n.cutoff }}</span>
+      {% endif %}
+      {% if n.on_chain %}
+        {% if n.mature %}
+          <span class="badge ok">确认数 {{ n.confirmations }} ≥ {{ s.k }} · 已成熟</span>
+        {% else %}
+          <span class="badge warn">确认数 {{ n.confirmations }} / 需 {{ s.k }}</span>
+        {% endif %}
+      {% else %}
+        <span class="badge gray">不在当前主链</span>
+      {% endif %}
+      {% if n.settlement_status == 'active' %}<span class="badge ok">已分账</span>
+      {% elif n.settlement_status == 'reversed' %}<span class="badge bad">分成已扣回</span>{% endif %}
+      {% if n.id == s.state.tip_block_id %}<span class="badge info">当前链尖</span>{% endif %}
+      {% if n.id != s.state.tip_block_id %}
+      <form class="inline" method="post" action="{{ url_for('web.ui_select_tip', code=s.scenario.code) }}">
+        <input type="hidden" name="block_id" value="{{ n.id }}">
+        <input type="hidden" name="next" value="{{ request.path }}">
+        <button class="btn sm secondary">选作链尖</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if n.children %}{{ tree(n.children, s) }}{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{# 矿工余额表 + 付清按钮 #}
+{% macro balance_table(s) %}
+<div class="table-scroll">
+<table class="grid">
+  <thead>
+    <tr>
+      <th>编号</th><th>矿工</th>
+      <th class="num">当前成熟块分成</th>
+      <th class="num">已付总额</th>
+      <th class="num">余额</th>
+      <th class="num">当前可领（正余额）</th>
+      <th class="num">已多付（负余额）</th>
+      <th>模拟付款</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for m in s.miners %}
+    <tr>
+      <td class="mono">#{{ m.miner_no }}</td>
+      <td>{{ m.name }}</td>
+      <td class="num">{{ m.active_gross|sats }}</td>
+      <td class="num">{{ m.paid_total|sats }}</td>
+      <td class="num {{ 'pos-text' if m.balance > 0 else ('neg-text' if m.balance < 0 else '') }}">
+        <b>{{ m.balance|ssats }}</b>
+      </td>
+      <td class="num pos-text">{{ m.claimable|sats }}</td>
+      <td class="num neg-text">{{ m.overpaid|sats if m.overpaid else '—' }}</td>
+      <td>
+        <form class="inline" method="post" action="{{ url_for('web.ui_pay', code=s.scenario.code) }}">
+          <input type="hidden" name="miner_no" value="{{ m.miner_no }}">
+          <input type="hidden" name="next" value="{{ request.path }}">
+          <button class="btn sm {{ 'danger' if m.balance <= 0 else '' }}"
+                  title="{{ '付清全部正余额' if m.balance > 0 else '余额非正，点击将被拒绝并记录' }}">
+            {{ '付清 ' ~ m.balance|sats ~ ' 聪' if m.balance > 0 else '尝试付款（将拒绝）' }}
+          </button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+  <tfoot>
+    <tr class="total">
+      <td colspan="2">合计</td>
+      <td class="num">{{ s.totals.active_gross|sats }}</td>
+      <td class="num">{{ s.totals.paid|sats }}</td>
+      <td class="num {{ 'pos-text' if s.totals.balance > 0 else ('neg-text' if s.totals.balance < 0 else '') }}">{{ s.totals.balance|ssats }}</td>
+      <td class="num pos-text">{{ s.totals.claimable|sats }}</td>
+      <td class="num neg-text">{{ s.totals.overpaid|sats if s.totals.overpaid else '—' }}</td>
+      <td></td>
+    </tr>
+  </tfoot>
+</table>
+</div>
+<p class="small muted" style="margin-bottom:0">
+  余额 = 当前成熟主链奖励分成 − 已付款；换链失效的奖励已以负向流水扣回，因此可能为负（多付），
+  后续新成熟分成会自动抵扣负余额。对余额 ≤ 0 的矿工发起付款会被拒绝，但该次尝试仍记入“付款流水”。
+</p>
+{% endmacro %}

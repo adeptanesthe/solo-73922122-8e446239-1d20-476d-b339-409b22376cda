@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}付款流水 · {{ s.scenario.name }}{% endblock %}
+{% block content %}
+<div class="panel">
+  <h2>付款流水</h2>
+  <p class="muted small" style="margin-top:0">
+    每一次“付清”尝试都在此留痕：<span class="badge ok">paid 已付</span>
+    会产生负向账本流水并把正余额清零；
+    <span class="badge bad">rejected 已拒绝</span> 对应付款时余额 ≤ 0，
+    <b>不改变任何余额</b>，仅按“流水照旧”记录拒绝原因。已付款记录不会因换链扣回而删除。
+  </p>
+
+  {% if s.payments %}
+  <div class="table-scroll">
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>付款#</th><th>操作#</th><th>时间 (UTC)</th><th>矿工</th>
+        <th class="num">付款前余额</th>
+        <th class="num">请求/正余额</th>
+        <th class="num">实付（聪）</th>
+        <th>状态 / 原因</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in s.payments %}
+      <tr>
+        <td class="mono">{{ p.id }}</td>
+        <td class="mono muted">#{{ p.op_id }}</td>
+        <td class="small mono">{{ p.created_at }}</td>
+        <td>#{{ p.miner_no }} {{ p.miner_name }}</td>
+        <td class="num {{ 'neg-text' if p.balance_before < 0 else '' }}">{{ p.balance_before|ssats }}</td>
+        <td class="num">{{ p.requested_sats|sats }}</td>
+        <td class="num"><b>{{ p.paid_sats|sats }}</b></td>
+        <td>
+          {% if p.status == 'paid' %}
+            <span class="badge ok">已付</span>
+          {% else %}
+            <span class="badge bad">已拒绝</span>
+            <span class="small muted">{{ p.reason }}</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+    <p class="muted">暂无付款记录。到 <a href="{{ url_for('web.balances_page', code=s.scenario.code) }}">余额页</a> 模拟付清。</p>
+  {% endif %}
+</div>
+{% endblock %}

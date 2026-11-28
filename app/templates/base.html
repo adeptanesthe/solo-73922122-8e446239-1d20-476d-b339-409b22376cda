@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}矿池结算演练台{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <h1>⛏️ 矿池结算演练台</h1>
+  <div class="sub">合成区块树 · 等权序号份额 · 确认门槛 / 份额窗口 N · 换链扣回 · 串行一致账本（SQLite）</div>
+  {% if nav_scenarios %}
+  <nav class="scenario-tabs">
+    <a href="{{ url_for('web.home') }}">样例首页</a>
+    {% for sc in nav_scenarios %}
+      <a href="{{ url_for('web.overview', code=sc.code) }}"
+         class="{{ 'active' if s is defined and s.scenario.code == sc.code else '' }}">
+        {{ sc.name }}
+      </a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+</header>
+
+<main class="wrap">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}
+      <div class="flash {{ category }}">{{ message }}</div>
+    {% endfor %}
+  {% endwith %}
+
+  {% if s is defined %}
+  <nav class="navtabs">
+    <a href="{{ url_for('web.overview', code=s.scenario.code) }}" class="{{ 'active' if active_nav=='overview' }}">链与余额总览</a>
+    <a href="{{ url_for('web.blocks_page', code=s.scenario.code) }}" class="{{ 'active' if active_nav=='blocks' }}">逐块分成</a>
+    <a href="{{ url_for('web.balances_page', code=s.scenario.code) }}" class="{{ 'active' if active_nav=='balances' }}">矿工余额 / 付款</a>
+    <a href="{{ url_for('web.payments_page', code=s.scenario.code) }}" class="{{ 'active' if active_nav=='payments' }}">付款流水</a>
+    <a href="{{ url_for('web.journal_page', code=s.scenario.code) }}" class="{{ 'active' if active_nav=='journal' }}">账本流水</a>
+    <a href="{{ url_for('web.ops_page', code=s.scenario.code) }}" class="{{ 'active' if active_nav=='ops' }}">操作顺序</a>
+  </nav>
+  {% endif %}
+
+  {% block content %}{% endblock %}
+
+  <div class="footer-note">
+    所有金额单位为整数聪（sats）。切链、改参、付款均经全局写锁 + SQLite BEGIN IMMEDIATE 串行生效。
+  </div>
+</main>
+</body>
+</html>

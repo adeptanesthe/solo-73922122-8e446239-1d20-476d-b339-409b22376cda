@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}出错了{% endblock %}
+{% block content %}
+<div class="panel">
+  <h2>⚠️ {{ message|default('出错了') }}</h2>
+  <p><a class="btn secondary" href="{{ url_for('web.home') }}">返回样例首页</a></p>
+</div>
+{% endblock %}
