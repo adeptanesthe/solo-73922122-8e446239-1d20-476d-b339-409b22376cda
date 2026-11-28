@@ -20,14 +20,18 @@ from .core import (
     Allocation,
     canonical_chain,
     confirmations,
+    format_intervals,
     largest_remainder_allocation,
-    window_sequences,
+    missing_intervals,
+    parse_receipts_text,
+    receipt_window_start,
 )
 from .db import connect, create_schema
 from .scenarios import (
     SCENARIO_BY_CODE,
     SCENARIOS,
     delete_dynamic_data,
+    ensure_seed_receipts,
     load_static_data,
     now_iso,
     upsert_scenario_defs,
@@ -79,6 +83,18 @@ def _ensure_seeded(db_path: Path, spec: dict) -> None:
                 )
                 op_id = cur.lastrowid
                 reconcile(conn, code, op_id)
+            else:
+                # 旧库升级：receipts 表可能刚由 schema 迁移建出且为空。
+                # 幂等补播老样例的有效回执，避免首次写操作把已入账分成误判为缺号扣回。
+                added = ensure_seed_receipts(conn, spec)
+                if added:
+                    conn.execute(
+                        """INSERT INTO ops(scenario_code, kind, payload, status, message, created_at)
+                           VALUES(?, 'migrate_seed_receipts', ?, 'applied', ?, ?)""",
+                        (code, json.dumps({"added": added}, ensure_ascii=False),
+                         f"旧库升级：补播有效回执 {added} 条", now_iso()),
+                    )
+                    reconcile(conn, code, None)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -102,6 +118,17 @@ def get_share_rows(conn, code: str):
            FROM shares s JOIN miners m ON m.id = s.miner_id
            WHERE s.scenario_code=? ORDER BY s.seq""",
         (code,),
+    ).fetchall()
+
+
+def get_block_receipts(conn, code: str, block_id: int):
+    """某块已登记的全部回执（含作废），按序号升序。"""
+    return conn.execute(
+        """SELECT r.*, m.miner_no AS miner_no, m.name AS miner_name
+           FROM receipts r JOIN miners m ON m.id = r.miner_id
+           WHERE r.scenario_code=? AND r.block_id=?
+           ORDER BY r.seq""",
+        (code, block_id),
     ).fetchall()
 
 
@@ -130,30 +157,78 @@ def format_exact(numerator: int, denominator: int) -> str:
     return text
 
 
-def split_preview(conn, code: str, block, n: int, miners=None, share_rows=None) -> dict:
-    """计算某奖励块在给定 N 下的完整分账明细（纯读取，不写库）。"""
+def receipt_window_info(block, n: int, receipts) -> dict:
+    """按回执口径计算某块的窗口、缺号与齐备状态（纯计算，不写库）。
+
+    - 有效回执序号 = verdict='valid' 的回执序号；
+    - 窗口起点 = 从截止号（含）往前第 N 份有效份额的序号，不足 N 份则为 1；
+    - 窗口内（含作废）已有回执的序号视为“已到号”，其余为缺号；
+    - 缺号按连续区间合并；区间为空即回执齐备。
+    只对回执序号排序求缺口，绝不逐号扫描，截止号 10 亿同样快。
+    """
+    cutoff = block["cutoff"]
+    valid_seqs = sorted(int(r["seq"]) for r in receipts if r["verdict"] == "valid")
+    start = receipt_window_start(cutoff, n, valid_seqs)
+    if start is None:
+        return {
+            "window_start": None, "window_end": None, "missing": [],
+            "missing_text": "", "complete": False, "has_receipts": bool(receipts),
+            "valid_count": 0, "void_count": 0, "total_count": 0,
+        }
+    present_seqs = [int(r["seq"]) for r in receipts
+                    if start <= int(r["seq"]) <= int(cutoff)]
+    gaps = missing_intervals(present_seqs, start, int(cutoff))
+    void_count = sum(1 for r in receipts
+                     if r["verdict"] == "void" and start <= int(r["seq"]) <= int(cutoff))
+    return {
+        "window_start": start,
+        "window_end": int(cutoff),
+        "missing": gaps,
+        "missing_text": format_intervals(gaps),
+        "complete": not gaps,
+        "has_receipts": bool(receipts),
+        "valid_count": len([s for s in valid_seqs if start <= s <= int(cutoff)]),
+        "void_count": void_count,
+        "total_count": len(present_seqs),
+    }
+
+
+def split_preview(conn, code: str, block, n: int, miners=None,
+                  receipts=None) -> dict:
+    """计算某奖励块在给定 N 下的完整分账明细（纯读取，不写库）。
+
+    分账只认校验回执：窗口由有效回执定位，窗口内有效回执按矿工计权，
+    作废回执算已到号但不计权；无回执的样例块窗口/权重均为空并标记暂缓。
+    """
     if miners is None:
         miners = get_miners(conn, code)
-    if share_rows is None:
-        share_rows = get_share_rows(conn, code)
+    if receipts is None:
+        receipts = get_block_receipts(conn, code, block["id"])
 
     cutoff = block["cutoff"]
-    wanted = window_sequences(cutoff, n)
-    wanted_set = set(wanted)
+    info = receipt_window_info(block, n, receipts)
+    start = info["window_start"]
+    # 只用算术与区间比较描述窗口，绝不物化 range——截止号可达 10 亿。
+    wanted_count = (int(cutoff) - start + 1) if start is not None else 0
 
-    window_shares = []
+    def in_window(seq: int) -> bool:
+        return start is not None and start <= int(seq) <= int(cutoff)
+
+    window_receipts = []
     counts = {m["id"]: 0 for m in miners}
-    for sr in share_rows:
-        if sr["seq"] in wanted_set:
-            window_shares.append(
-                {"seq": sr["seq"], "miner_id": sr["miner_id"], "miner_no": sr["miner_no"]}
-            )
-            counts[sr["miner_id"]] = counts.get(sr["miner_id"], 0) + 1
+    for r in receipts:
+        seq = int(r["seq"])
+        if in_window(seq):
+            window_receipts.append({
+                "seq": seq, "miner_id": r["miner_id"], "miner_no": r["miner_no"],
+                "verdict": r["verdict"],
+            })
+            if r["verdict"] == "valid":
+                counts[r["miner_id"]] = counts.get(r["miner_id"], 0) + 1
 
     count_tuples = [(m["id"], m["miner_no"], counts.get(m["id"], 0)) for m in miners]
     alloc: Allocation = largest_remainder_allocation(block["reward_sats"], count_tuples)
     row_by_miner = {r.miner_id: r for r in alloc.rows}
-    name_by_id = {m["id"]: m["name"] for m in miners}
 
     rows = []
     for m in miners:
@@ -174,20 +249,33 @@ def split_preview(conn, code: str, block, n: int, miners=None, share_rows=None) 
             }
         )
 
+    no_valid_shares = info["complete"] and alloc.total_weight == 0
     return {
         "block_id": block["id"],
         "label": block["label"],
         "reward_sats": int(block["reward_sats"]),
         "cutoff": cutoff,
         "window_n": int(n),
-        "window_start": wanted[0] if wanted else None,
+        "window_start": start,
         "window_end": cutoff,
-        "wanted_count": len(wanted),
-        "is_short_window": bool(cutoff is not None and 0 < cutoff < n),
-        "window_shares": window_shares,
+        "wanted_count": wanted_count,
+        "is_short_window": bool(start is not None and start == 1
+                                and int(cutoff) >= 1
+                                and info["valid_count"] < int(n)),
+        "window_receipts": window_receipts,
         "total_weight": alloc.total_weight,
         "leftover": alloc.leftover,
         "rows": rows,
+        # 回执闸门信息
+        "receipt_complete": info["complete"],
+        "receipt_missing": info["missing"],
+        "receipt_missing_text": info["missing_text"],
+        "receipt_valid_count": info["valid_count"],
+        "receipt_void_count": info["void_count"],
+        "receipt_total_count": info["total_count"],
+        "has_receipts": info["has_receipts"],
+        "no_valid_shares": no_valid_shares,
+        "settle_blocked": not info["complete"],
     }
 
 
@@ -222,7 +310,6 @@ def reconcile(conn, code: str, op_id: Optional[int]) -> dict:
             maturity[b["id"]] = {"on_chain": False, "confirmations": None, "mature": False}
 
     miners = get_miners(conn, code)
-    share_rows = get_share_rows(conn, code)
 
     def post(miner_id, kind, sats, block_id, detail):
         cur = conn.execute(
@@ -235,7 +322,25 @@ def reconcile(conn, code: str, op_id: Optional[int]) -> dict:
 
     changes = {"clawed_back": 0, "credited": 0, "adjusted": 0, "entries": 0}
 
-    # 1) 先扣回所有“仍 active 但已不再成熟”的分成（换链失效 / 提高门槛）。
+    # 预计算每个奖励块在当前 N 下的回执窗口试算：回执未齐备或无有效份额的块
+    # 不具备入账条件（即使它仍在成熟主链上）。
+    preview_by_block: dict[int, dict] = {}
+    for b in block_rows:
+        if int(b["reward_sats"]) > 0:
+            preview_by_block[b["id"]] = split_preview(
+                conn, code, block_map[b["id"]], n, miners=miners,
+                receipts=get_block_receipts(conn, code, b["id"]),
+            )
+
+    def eligible(block_id: int) -> bool:
+        """当前可入账：成熟主链奖励块 + 回执齐备 + 窗口内至少 1 份有效份额。"""
+        if block_id not in mature_ids:
+            return False
+        pv = preview_by_block.get(block_id)
+        return bool(pv and pv["receipt_complete"] and not pv["no_valid_shares"])
+
+    # 1) 先扣回所有“仍 active 但已不再满足入账条件”的分成：
+    #    换链失效 / 提高门槛 / 调 N 后窗口扩大出现新缺号 / 回执变全无有效份额。
     stale_rows = conn.execute(
         """SELECT bs.*, b.height AS bheight, m.miner_no AS mno
            FROM block_settlements bs
@@ -246,12 +351,18 @@ def reconcile(conn, code: str, op_id: Optional[int]) -> dict:
         (code,),
     ).fetchall()
     for r in stale_rows:
-        if r["block_id"] in mature_ids:
+        if eligible(r["block_id"]):
             continue
         amt = int(r["amount_sats"])
+        pv = preview_by_block.get(r["block_id"])
+        if r["block_id"] in mature_ids and pv is not None and not pv["receipt_complete"]:
+            reason = "回执窗口出现缺号、暂缓分账，扣回已入账分成"
+        elif r["block_id"] in mature_ids and pv is not None and pv["no_valid_shares"]:
+            reason = "窗口内无有效份额，无份额可分，扣回已入账分成"
+        else:
+            reason = "奖励块不在当前成熟主链上，扣回已入账分成"
         jid = post(
-            r["miner_id"], "clawback", -amt, r["block_id"],
-            "奖励块不在当前成熟主链上，扣回已入账分成",
+            r["miner_id"], "clawback", -amt, r["block_id"], reason,
         ) if amt != 0 else None
         conn.execute(
             "UPDATE block_settlements SET status='reversed', reverse_journal_id=?, "
@@ -261,7 +372,9 @@ def reconcile(conn, code: str, op_id: Optional[int]) -> dict:
         changes["clawed_back"] += 1
         changes["entries"] += 1
 
-    # 2) 再为当前成熟块补账 / 重新激活 / 按新 N 调整。
+    # 2) 再为当前成熟且回执齐备的块补账 / 重新激活 / 按新 N 调整。
+    #    回执未齐备（窗口内仍有缺号）的成熟块暂缓分账；其早先若已入账（如补录后又
+    #    调整 N 导致窗口扩大出现新缺号），会在上面的 stale 步骤被全额扣回。
     existing = conn.execute(
         "SELECT * FROM block_settlements WHERE scenario_code=?", (code,)
     ).fetchall()
@@ -271,7 +384,17 @@ def reconcile(conn, code: str, op_id: Optional[int]) -> dict:
         (block_map[i] for i in mature_ids), key=lambda b: (b["height"], b["id"])
     )
     for b in mature_blocks:
-        preview = split_preview(conn, code, b, n, miners=miners, share_rows=share_rows)
+        preview = preview_by_block[b["id"]]
+        if preview["settle_blocked"]:
+            # 回执未齐备：本块暂缓分账，不产生/保留任何 active 结算行。
+            changes.setdefault("blocked", []).append(
+                {"block": b["label"], "missing": preview["receipt_missing_text"]}
+            )
+            continue
+        if preview["no_valid_shares"]:
+            # 回执齐备却没有有效份额：标明无份额可分，不产生分成流水/结算行。
+            changes.setdefault("no_share_blocks", []).append(b["label"])
+            continue
         amount_by_miner = {row["miner_id"]: row["amount"] for row in preview["rows"]}
         for m in miners:
             amt = int(amount_by_miner[m["id"]])
@@ -430,6 +553,163 @@ def cmd_update_settings(db_path, code: str, k=None, n=None) -> dict:
         }
 
     return run_write(db_path, code, "update_settings", {"k": k, "n": n}, handle)
+
+
+# --------------------------------------------------------------------------- #
+# 回执粘贴补录
+# --------------------------------------------------------------------------- #
+MAX_RECEIPT_LINES = 10000
+
+
+def cmd_submit_receipts(db_path, code: str, block_id=None, block_label=None,
+                        text: str = "") -> dict:
+    """结算员粘贴一批份额校验回执。
+
+    每行：份额序号、矿工编号、校验结果（有效/作废）。
+    - 同号回执原样重送（矿工与结果都相同）：只登记一次，计为 duplicate；
+    - 同号内容冲突（矿工或结果不同），或行无法解析、矿工不存在、序号越界：
+      整批退回，本事务不写入任何回执；
+    - 回执与分账在同一事务内一并生效（提交后立即按当前链尖/K/N 重新对账）。
+    """
+    text = text or ""
+
+    def handle(conn, op_id):
+        block = _resolve_block(conn, code, label=block_label, block_id=block_id)
+        if int(block["reward_sats"]) <= 0 or block["cutoff"] is None:
+            raise ValidationError(f"区块 {block['label']} 不是带截止号的奖励块，无需登记回执")
+        cutoff = int(block["cutoff"])
+
+        parsed, parse_errors = parse_receipts_text(text)
+        if parse_errors:
+            details = "；".join(f"第 {e.line_no} 行：{e.reason}" for e in parse_errors[:8])
+            return {
+                "rejected": True,
+                "message": f"整批退回：{len(parse_errors)} 行回执无法解析（{details}），未写入任何回执",
+                "parse_errors": [
+                    {"line_no": e.line_no, "raw": e.raw, "reason": e.reason}
+                    for e in parse_errors
+                ],
+            }
+        if not parsed:
+            return {
+                "rejected": True,
+                "message": "整批退回：未解析到任何回执行（每行需包含 序号/矿工编号/校验结果 三列）",
+            }
+        if len(parsed) > MAX_RECEIPT_LINES:
+            return {
+                "rejected": True,
+                "message": f"整批退回：单批回执 {len(parsed)} 条超过上限 {MAX_RECEIPT_LINES} 条",
+            }
+
+        miner_rows = conn.execute(
+            "SELECT id, miner_no FROM miners WHERE scenario_code=?", (code,)
+        ).fetchall()
+        miner_id_by_no = {int(r["miner_no"]): int(r["id"]) for r in miner_rows}
+        unknown = sorted({p.miner_no for p in parsed if p.miner_no not in miner_id_by_no})
+        if unknown:
+            return {
+                "rejected": True,
+                "message": f"整批退回：矿工编号不存在：{', '.join(map(str, unknown))}",
+                "unknown_miner_nos": unknown,
+            }
+        out_of_range = sorted({p.seq for p in parsed if p.seq > cutoff or p.seq < 1})
+        if out_of_range:
+            shown = ", ".join(map(str, out_of_range[:10]))
+            return {
+                "rejected": True,
+                "message": (
+                    f"整批退回：份额序号超出区块 {block['label']} 的回执范围 1..{cutoff}："
+                    f"{shown}{' …' if len(out_of_range) > 10 else ''}"
+                ),
+                "out_of_range": out_of_range,
+            }
+
+        # 批内同号：内容完全一致才允许（折叠为一条），否则整批退回。
+        by_seq: dict = {}
+        intra_conflicts = []
+        for p in parsed:
+            prev = by_seq.get(p.seq)
+            if prev is not None and (prev.miner_no != p.miner_no or prev.verdict != p.verdict):
+                intra_conflicts.append(p.seq)
+            else:
+                by_seq.setdefault(p.seq, p)
+        if intra_conflicts:
+            seqs = ", ".join(map(str, sorted(set(intra_conflicts))))
+            return {
+                "rejected": True,
+                "message": f"整批退回：批内同号回执内容冲突，涉及份额序号 {seqs}",
+                "conflict_seqs": sorted(set(intra_conflicts)),
+            }
+
+        existing = {
+            int(r["seq"]): r
+            for r in conn.execute(
+                "SELECT * FROM receipts WHERE scenario_code=? AND block_id=?",
+                (code, block["id"]),
+            ).fetchall()
+        }
+
+        inserted, duplicates = 0, 0
+        conflict_seqs = []
+        for seq, p in sorted(by_seq.items()):
+            miner_id = miner_id_by_no[p.miner_no]
+            old = existing.get(seq)
+            if old is not None:
+                if int(old["miner_id"]) == miner_id and old["verdict"] == p.verdict:
+                    duplicates += 1  # 原样重送：幂等，只登记一次。
+                    continue
+                conflict_seqs.append(seq)
+                continue
+            conn.execute(
+                """INSERT INTO receipts(scenario_code, block_id, seq, miner_id, verdict,
+                                        source, created_op_id, created_at)
+                   VALUES(?,?,?,?,?,'paste',?,?)""",
+                (code, block["id"], seq, miner_id, p.verdict, op_id, now_iso()),
+            )
+            inserted += 1
+        if conflict_seqs:
+            # 抛出异常触发 run_write 回滚，保证整批不留部分写入。
+            raise ValidationError(
+                "整批退回：同号回执与已登记内容冲突（矿工编号或校验结果不一致），"
+                f"涉及份额序号 {', '.join(map(str, conflict_seqs))}"
+            )
+
+        changes = reconcile(conn, code, op_id)
+        preview = split_preview(conn, code, block, int(get_state(conn, code)["window_n"]))
+        status_text = (
+            f"窗口内回执已齐备（有效 {preview['receipt_valid_count']} 份"
+            + (f"、作废 {preview['receipt_void_count']} 份" if preview["receipt_void_count"] else "")
+            + "），本块可参与分账"
+            if preview["receipt_complete"]
+            else f"窗口 {preview['window_start']}..{preview['window_end']} 仍缺号 "
+                 f"{preview['receipt_missing_text']}，补齐前暂缓分账"
+        )
+        return {
+            "rejected": False,
+            "block_id": block["id"],
+            "block_label": block["label"],
+            "inserted": inserted,
+            "duplicates": duplicates,
+            "receipt_complete": preview["receipt_complete"],
+            "missing_text": preview["receipt_missing_text"],
+            "window_start": preview["window_start"],
+            "window_end": preview["window_end"],
+            "no_valid_shares": preview["no_valid_shares"],
+            "changes": changes,
+            "message": (
+                f"区块 {block['label']}：新登记回执 {inserted} 条，原样重送 {duplicates} 条；"
+                + ("回执齐备但窗口内无有效份额，标明无份额可分；"
+                   if preview["no_valid_shares"] else status_text + "；")
+                + "回执与分账已一并生效"
+            ),
+        }
+
+    # 操作日志只留摘要，不把整段回执文本写进 ops.payload。
+    line_count = len([ln for ln in (text or "").splitlines() if ln.strip()])
+    return run_write(
+        db_path, code, "submit_receipts",
+        {"block_id": block_id, "block_label": block_label, "lines": line_count}, handle,
+    )
 
 
 def _pay_one(conn, code: str, op_id: int, miner) -> dict:
@@ -617,11 +897,22 @@ def _build_snapshot_locked(conn, code: str) -> dict:
         bd["settlements"] = b_setts
 
         if int(b["reward_sats"]) > 0:
-            preview = split_preview(conn, code, b, n, miners=miners, share_rows=share_rows)
+            receipts = get_block_receipts(conn, code, b["id"])
+            preview = split_preview(conn, code, b, n, miners=miners, receipts=receipts)
             previews_by_block[b["id"]] = preview
             bd["preview"] = preview
+            bd["receipts"] = [dict(r) for r in receipts]
+            # 入账闸门综合状态，供页面/API 直接取用。
+            if not preview["receipt_complete"]:
+                bd["receipt_status"] = "pending"          # 窗口内缺号，暂缓分账
+            elif preview["no_valid_shares"]:
+                bd["receipt_status"] = "no_valid_shares"  # 齐备但全作废
+            else:
+                bd["receipt_status"] = "complete"
         else:
             bd["preview"] = None
+            bd["receipts"] = []
+            bd["receipt_status"] = "n/a"
         blocks.append(bd)
 
     # 构造递归树

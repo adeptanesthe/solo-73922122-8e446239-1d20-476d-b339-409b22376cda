@@ -115,13 +115,130 @@ def main():
         ("/scenario/reorg/journal", "账本流水"),
         ("/scenario/reorg/ops", "一致操作顺序"),
         ("/scenario/math/blocks", "余数"),
+        ("/scenario/backfill/blocks", "校验回执"),
     ]
     for path, token in page_checks:
         r = requests.get(BASE + path, timeout=10)
         ok = r.status_code == 200 and token in r.text
         check(f"页面 {path} 含 “{token}”", ok, f"status={r.status_code}")
 
-    # 9) 并发：不同“页面”同时切链/付款 -----------------------------------
+    # 9) 断线补录样例：补回作废回执后分账、补录时换链 ----------------------
+    requests.post(f"{BASE}/api/scenario/backfill/reset", timeout=10)
+
+    def bf_snap():
+        return requests.get(f"{BASE}/api/scenario/backfill", timeout=10).json()
+
+    def bf_block(label):
+        return next(b for b in bf_snap()["blocks"] if b["label"] == label)
+
+    def receipts(label, text):
+        return requests.post(f"{BASE}/api/scenario/backfill/receipts",
+                             json={"block_label": label, "text": text}, timeout=10)
+
+    b2 = bf_block("B2")
+    check("backfill 初始 B2 成熟但无回执、暂缓分账",
+          b2["mature"] and b2["receipt_status"] == "pending"
+          and b2["preview"]["receipt_missing_text"] == "1-12")
+
+    # 第一批 4 份有效（乱序）：不足 N=5，窗口下探 1，缺号拦账。
+    r = receipts("B2", "12,1,有效\n10,3,valid\n9,2,有效\n8,1,有效\n").json()
+    b2 = bf_block("B2")
+    check("部分回执窗口下探 1 且缺号拦账",
+          r["inserted"] == 4 and b2["preview"]["window_start"] == 1
+          and b2["preview"]["receipt_missing_text"] == "1-7、11"
+          and bal_map(bf_snap()) == {1: 0, 2: 0, 3: 0, 4: 0},
+          str(b2["preview"]["receipt_missing_text"]))
+
+    # 同号冲突整批退回（400），回执数不变。
+    resp = receipts("B2", "10,2,有效\n7,4,作废\n")
+    check("同号内容冲突整批退回 400",
+          resp.status_code == 400 and len(bf_block("B2")["receipts"]) == 4)
+    # 原样重送幂等 + 第 5 份有效：窗口跳到 7..12，仅缺 11。
+    r = receipts("B2", "8,1,有效\n7,4,有效\n").json()
+    b2 = bf_block("B2")
+    check("幂等重送只登记一次且窗口跳到 7",
+          r["inserted"] == 1 and r["duplicates"] == 1
+          and b2["preview"]["window_start"] == 7
+          and b2["preview"]["receipt_missing_text"] == "11")
+
+    # 补回作废回执 11：窗口齐备自动分账 401/201/201/200。
+    r = receipts("B2", "11,4,作废\n").json()
+    snap = bf_snap()
+    b2 = next(b for b in snap["blocks"] if b["label"] == "B2")
+    check("补回作废回执后自动分账 401/201/201/200",
+          r["receipt_complete"] and b2["preview"]["receipt_void_count"] == 1
+          and {x["miner_no"]: x["amount"] for x in b2["preview"]["rows"]}
+          == {1: 401, 2: 201, 3: 201, 4: 200}
+          and bal_map(snap) == {1: 401, 2: 201, 3: 201, 4: 200})
+
+    # 补录期间先换链（B2 扣回）、调参、尝试付款，均不被回执缺口阻塞。
+    requests.post(f"{BASE}/api/scenario/backfill/tip",
+                  json={"label": "D3"}, timeout=10)
+    snap = bf_snap()
+    check("补录时换链：B2 扣回、D2 仍缺回执暂缓",
+          bal_map(snap) == {1: 0, 2: 0, 3: 0, 4: 0}
+          and next(b for b in snap["blocks"] if b["label"] == "B2")["settlement_status"] == "reversed"
+          and next(b for b in snap["blocks"] if b["label"] == "D2")["receipt_status"] == "pending")
+    resp = requests.post(f"{BASE}/api/scenario/backfill/pay",
+                         json={"miner_no": 1}, timeout=10)
+    check("补录期间零余额付款仍按原规则拒绝(409)", resp.status_code == 409)
+    requests.post(f"{BASE}/api/scenario/backfill/settings",
+                  json={"k": 1, "n": 5}, timeout=10)
+    snap = bf_snap()
+    d2 = next(b for b in snap["blocks"] if b["label"] == "D2")
+    check("补录期间调参生效，D2 成熟但仍被缺号拦住",
+          d2["mature"] is True and d2["receipt_status"] == "pending")
+
+    # D2 先缺号拦账，补齐后分账；切回 B3 时已付款照留、D2 扣回成负余额。
+    receipts("D2", "4,1,有效\n5,2,作废\n6,2,有效\n7,3,有效\n8,4,有效\n")
+    d2 = bf_block("D2")
+    check("D2 有效不足 N 时下探 1 并缺号拦账",
+          d2["preview"]["window_start"] == 1
+          and d2["preview"]["receipt_missing_text"] == "1-3")
+    receipts("D2", "1,1,有效\n2,2,有效\n3,3,有效\n")
+    snap = bf_snap()
+    d2 = next(b for b in snap["blocks"] if b["label"] == "D2")
+    check("D2 补齐后按窗口 3..8 分账 120/120/240/120",
+          (d2["preview"]["window_start"], d2["preview"]["window_end"]) == (3, 8)
+          and {x["miner_no"]: x["amount"] for x in d2["preview"]["rows"]}
+          == {1: 120, 2: 120, 3: 240, 4: 120}
+          and bal_map(snap) == {1: 120, 2: 120, 3: 240, 4: 120})
+    requests.post(f"{BASE}/api/scenario/backfill/pay-all", timeout=10)
+    requests.post(f"{BASE}/api/scenario/backfill/settings",
+                  json={"k": 2, "n": 5}, timeout=10)
+    requests.post(f"{BASE}/api/scenario/backfill/tip",
+                  json={"label": "B3"}, timeout=10)
+    snap = bf_snap()
+    # 切回 B3：D2 扣回（reversed）、付款 600 照留；B2 回执齐备重新成熟入账，
+    # 余额 = B2 分成(401/201/201/200) − 已付(各120) = 281/81/-39/80（矿工3 仍为负）。
+    check("切回后 D2 扣回、已付款照留，B2 重新入账并抵扣",
+          next(b for b in snap["blocks"] if b["label"] == "D2")["settlement_status"] == "reversed"
+          and next(b for b in snap["blocks"] if b["label"] == "B2")["settlement_status"] == "active"
+          and bal_map(snap) == {1: 281, 2: 81, 3: -39, 4: 80}
+          and snap["invariant_ok"] is True, str(bal_map(snap)))
+
+    # 十亿截止号稀疏回执即时分账（不逐号扫描）。
+    requests.post(f"{BASE}/api/scenario/backfill/tip",
+                  json={"label": "E3"}, timeout=10)
+    r = receipts("E2", "999999996,1,有效\n999999997,2,有效\n999999998,3,有效\n"
+                       "999999999,4,有效\n1000000000,1,有效\n999999995,4,作废\n").json()
+    e2 = bf_block("E2")
+    check("十亿截止号稀疏回执即时分账 311/156/155/155",
+          r["receipt_complete"] and e2["preview"]["window_start"] == 999999996
+          and {x["miner_no"]: x["amount"] for x in e2["preview"]["rows"]}
+          == {1: 311, 2: 156, 3: 155, 4: 155})
+
+    # 全作废：齐备但无份额可分。
+    requests.post(f"{BASE}/api/scenario/backfill/tip",
+                  json={"label": "F3"}, timeout=10)
+    receipts("F2", "1,1,作废\n2,2,作废\n3,3,作废\n4,4,作废\n")
+    f2 = bf_block("F2")
+    check("回执齐备却全作废 -> 无份额可分、不入账",
+          f2["preview"]["no_valid_shares"] is True
+          and f2["settlement_status"] == "none"
+          and sum(x["amount"] for x in f2["preview"]["rows"]) == 0)
+
+    # 10) 并发：不同“页面”同时切链/付款 ----------------------------------
     def burst(i):
         out = []
         for j in range(12):

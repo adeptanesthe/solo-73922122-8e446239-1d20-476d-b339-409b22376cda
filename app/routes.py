@@ -145,6 +145,28 @@ def ui_reset(code: str):
     return redirect(_safe_next(code))
 
 
+@bp.post("/ui/scenario/<code>/receipts")
+def ui_submit_receipts(code: str):
+    try:
+        result = engine.cmd_submit_receipts(
+            db_path(), code,
+            block_id=request.form.get("block_id") or None,
+            block_label=request.form.get("block_label") or None,
+            text=request.form.get("receipts_text", ""),
+        )
+        flash(result["message"], "warn" if result.get("rejected") else "ok")
+    except (ValidationError, NotFoundError) as e:
+        flash(str(e), "err")
+    block_id = request.form.get("block_id")
+    target = url_for("web.blocks_page", code=code)
+    if block_id:
+        target += f"#block-{block_id}"
+    nxt = request.form.get("next") or ""
+    if nxt.startswith("/") and not nxt.startswith("//"):
+        target = nxt
+    return redirect(target)
+
+
 # --------------------------------------------------------------------------- #
 # JSON API
 # --------------------------------------------------------------------------- #
@@ -209,6 +231,18 @@ def api_pay(code: str):
 @bp.post("/api/scenario/<code>/pay-all")
 def api_pay_all(code: str):
     return _json_command(code, lambda: engine.cmd_pay_all(db_path(), code))
+
+
+@bp.post("/api/scenario/<code>/receipts")
+def api_receipts(code: str):
+    data = request.get_json(silent=True) or {}
+    text = data.get("text", request.form.get("receipts_text", ""))
+    return _json_command(code, lambda: engine.cmd_submit_receipts(
+        db_path(), code,
+        block_id=data.get("block_id"),
+        block_label=data.get("block_label") or data.get("label"),
+        text=text,
+    ))
 
 
 @bp.post("/api/scenario/<code>/reset")

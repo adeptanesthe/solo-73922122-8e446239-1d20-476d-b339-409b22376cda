@@ -3,12 +3,15 @@
 {% block content %}
 
 <div class="panel">
-  <h2>逐块分成明细</h2>
+  <h2>逐块分成明细与校验回执</h2>
   <p class="muted small" style="margin-top:0">
-    下列金额按当前参数 N={{ s.n }} 实时试算（整数聪）。每个奖励块记录自己的出块截止号，
-    取序号 <span class="mono">[max(1, 截止号−N+1), 截止号]</span> 内实际存在的份额；不足 N 份全取。
-    分配先向下取整，剩余聪按余数降序、同余数按矿工编号升序各补 1 聪。
-    “入账状态”显示账本中该块分成是否已生效 / 已因换链扣回。
+    矿池断线后，份额校验回执可能乱序补到。在每个奖励块卡片下方粘贴回执，每行一条：
+    <b>份额序号、矿工编号、校验结果（有效/作废）</b>，列间用空格、逗号或制表符分隔；
+    空行与 <span class="mono">#</span> 开头的注释行会被忽略。<br>
+    同号回执原样重送只登记一次；同号内容冲突（矿工或结果不一致）<b>整批退回</b>。
+    窗口从区块截止号（含）往前找第 <b>N={{ s.n }}</b> 份<b>有效</b>份额起步，不足 N 份则查到序号 1；
+    窗口内缺号按连续区间列出，<b>补齐前暂缓分账</b>。作废号算已有回执但不计权重；
+    窗口范围外的缺号不拦账。回执与分账在同一操作内一并生效。
   </p>
 </div>
 
@@ -22,12 +25,19 @@
     <span class="kv">份额截止号 <b class="mono">#{{ b.cutoff }}</b></span>
     {% if b.on_chain %}
       {% if b.mature %}
-        <span class="badge ok">当前主链 · 确认数 {{ b.confirmations }} ≥ K={{ s.k }} · 已分账</span>
+        <span class="badge ok">当前主链 · 确认数 {{ b.confirmations }} ≥ K={{ s.k }} · 已成熟</span>
       {% else %}
         <span class="badge warn">当前主链 · 确认数 {{ b.confirmations }} / {{ s.k }} · 未成熟</span>
       {% endif %}
     {% else %}
       <span class="badge gray">不在所选链尖的主链上</span>
+    {% endif %}
+    {% if b.receipt_status == 'complete' %}
+      <span class="badge ok">回执齐备</span>
+    {% elif b.receipt_status == 'no_valid_shares' %}
+      <span class="badge bad">回执齐备 · 无有效份额</span>
+    {% elif b.receipt_status == 'pending' %}
+      <span class="badge warn">回执缺号 · 暂缓分账</span>
     {% endif %}
     {% if b.settlement_status == 'active' %}
       <span class="badge ok">账本：active</span>
@@ -38,20 +48,91 @@
     {% endif %}
     {% if b.note %}<span class="small muted">{{ b.note }}</span>{% endif %}
   </div>
+
+  {# ---------------- 回执区 ---------------- #}
+  <div class="receipt-box">
+    <div class="receipt-summary">
+      {% if p.has_receipts %}
+        已登记回执 <b>{{ b.receipts|length }}</b> 条：
+        窗口内有效 <b class="pos-text">{{ p.receipt_valid_count }}</b> 份、
+        作废 <b class="neg-text">{{ p.receipt_void_count }}</b> 份。
+      {% else %}
+        <span class="muted">本块尚未登记任何回执。</span>
+      {% endif %}
+      {% if p.receipt_complete %}
+        {% if p.no_valid_shares %}
+          <span class="badge bad">窗口 {{ p.window_start }}..{{ p.window_end }} 回执齐备但没有有效份额 → 无份额可分</span>
+        {% else %}
+          <span class="badge ok">窗口 {{ p.window_start }}..{{ p.window_end }} 回执齐备，按有效份额分账</span>
+        {% endif %}
+      {% else %}
+        <span class="badge warn">
+          窗口 {{ p.window_start if p.window_start is not none else '—' }}..{{ p.window_end }}
+          缺号：<b class="mono">{{ p.receipt_missing_text }}</b>（作废号算已到号）
+        </span>
+      {% endif %}
+    </div>
+
+    {% if b.receipts %}
+    <div class="table-scroll">
+    <table class="grid compact">
+      <thead><tr><th>份额序号</th><th>矿工编号</th><th>校验结果</th><th>来源</th></tr></thead>
+      <tbody>
+      {% for r in b.receipts %}
+        <tr class="{{ 'in-window' if (p.window_start is not none and r.seq >= p.window_start and r.seq <= p.window_end) else 'out-window' }}">
+          <td class="mono">#{{ r.seq }}</td>
+          <td class="mono">#{{ r.miner_no }}</td>
+          <td>
+            {% if r.verdict == 'valid' %}<span class="badge ok">有效</span>
+            {% else %}<span class="badge bad">作废</span>{% endif %}
+          </td>
+          <td class="small muted">{{ '播种' if r.source == 'seed' else '粘贴补录' }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('web.ui_submit_receipts', code=s.scenario.code) }}" class="receipt-form">
+      <input type="hidden" name="block_id" value="{{ b.id }}">
+      <input type="hidden" name="next" value="{{ request.path }}#block-{{ b.id }}">
+      <label class="small" for="receipts-{{ b.id }}">
+        粘贴回执（每行：<span class="mono">序号 矿工编号 有效/作废</span>，例如
+        <span class="mono">12,1,有效</span>）
+      </label>
+      <textarea id="receipts-{{ b.id }}" name="receipts_text" rows="5"
+                placeholder="12, 1, 有效&#10;11, 4, 作废&#10;# 以 # 开头的行是注释，会被忽略"></textarea>
+      <div class="receipt-actions">
+        <button class="btn sm" type="submit">📥 登记本批回执并重新对账</button>
+        <button class="btn sm secondary" type="button"
+                onclick="document.getElementById('receipts-{{ b.id }}').value='示例：\n12, 1, 有效\n11, 4, 作废\n10, 3, 有效'">
+          填入格式示例
+        </button>
+        <span class="small muted">同号原样重送幂等；同号内容冲突整批退回，不写入任何回执。</span>
+      </div>
+    </form>
+  </div>
+
   <div class="split-body">
     <p style="margin:0 0 10px">
       <span class="formula">
-        窗口 seq {{ p.window_start if p.window_start is not none else '—' }}..{{ p.window_end }}
-        ，请求 {{ p.wanted_count }} 份{{ '（不足 N，全部取用）' if p.is_short_window else '' }}
-        ，实际权重 W={{ p.total_weight }}；待补齐 leftover={{ p.leftover }} 聪
+        回执窗口 seq {{ p.window_start if p.window_start is not none else '—' }}..{{ p.window_end }}
+        ，覆盖 {{ p.wanted_count }} 个序号{{ '（有效回执不足 N，窗口下探到 1）' if p.is_short_window else '' }}
+        ，有效权重 W={{ p.total_weight }}；待补齐 leftover={{ p.leftover }} 聪
       </span>
+      {% if p.settle_blocked %}
+        <span class="badge warn">缺号未补齐，本块暂缓分账（下表为按当前回执的试算，不入账）</span>
+      {% elif p.no_valid_shares %}
+        <span class="badge bad">回执齐备却没有有效份额：无份额可分，不产生分成流水</span>
+      {% endif %}
     </p>
     <div class="table-scroll">
     <table class="grid">
       <thead>
         <tr>
           <th>矿工编号</th><th>矿工</th>
-          <th class="num">窗口内份额 c</th>
+          <th class="num">窗口内有效份额 c</th>
           <th class="num">精确占比所得 R·c/W</th>
           <th class="num">向下取整</th>
           <th class="num">余数 (R·c) mod W</th>

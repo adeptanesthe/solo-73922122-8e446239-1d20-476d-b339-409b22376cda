@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import Optional
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scenarios (
@@ -33,6 +32,23 @@ CREATE TABLE IF NOT EXISTS shares (
     UNIQUE(scenario_code, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_shares_miner ON shares(miner_id);
+
+-- 矿池断线后补到的份额校验回执：每个 (奖励块, 份额序号) 至多一条。
+-- verdict='valid' 为有效份额、'void' 为作废（作废算已有回执，但不计权重）。
+-- 同号回执原样重送只登记一次；同号内容冲突由引擎在事务内整批退回。
+CREATE TABLE IF NOT EXISTS receipts (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    scenario_code TEXT NOT NULL,
+    block_id      INTEGER NOT NULL REFERENCES blocks(id),
+    seq           INTEGER NOT NULL,
+    miner_id      INTEGER NOT NULL REFERENCES miners(id),
+    verdict       TEXT NOT NULL CHECK (verdict IN ('valid', 'void')),
+    source        TEXT NOT NULL DEFAULT 'paste',  -- seed（播种）/ paste（粘贴补录）
+    created_op_id INTEGER REFERENCES ops(id),
+    created_at    TEXT NOT NULL,
+    UNIQUE(scenario_code, block_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_receipts_block ON receipts(scenario_code, block_id, seq);
 
 CREATE TABLE IF NOT EXISTS blocks (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,

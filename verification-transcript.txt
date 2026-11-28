@@ -1,4 +1,7 @@
-== 目标 http://127.0.0.1:8766 ==
+############################################################
+# 在线端到端试跑（与镜像同构 gunicorn，1 worker / 16 threads）
+############################################################
+== 目标 http://127.0.0.1:8768 ==
 [PASS] 初始余额 400/300/300
 [PASS] 初始账本不变量
 [PASS] 一键付清 1000 聪
@@ -22,24 +25,39 @@
 [PASS] 页面 /scenario/reorg/journal 含 “账本流水”
 [PASS] 页面 /scenario/reorg/ops 含 “一致操作顺序”
 [PASS] 页面 /scenario/math/blocks 含 “余数”
+[PASS] 页面 /scenario/backfill/blocks 含 “校验回执”
+[PASS] backfill 初始 B2 成熟但无回执、暂缓分账
+[PASS] 部分回执窗口下探 1 且缺号拦账
+[PASS] 同号内容冲突整批退回 400
+[PASS] 幂等重送只登记一次且窗口跳到 7
+[PASS] 补回作废回执后自动分账 401/201/201/200
+[PASS] 补录时换链：B2 扣回、D2 仍缺回执暂缓
+[PASS] 补录期间零余额付款仍按原规则拒绝(409)
+[PASS] 补录期间调参生效，D2 成熟但仍被缺号拦住
+[PASS] D2 有效不足 N 时下探 1 并缺号拦账
+[PASS] D2 补齐后按窗口 3..8 分账 120/120/240/120
+[PASS] 切回后 D2 扣回、已付款照留，B2 重新入账并抵扣
+[PASS] 十亿截止号稀疏回执即时分账 311/156/155/155
+[PASS] 回执齐备却全作废 -> 无份额可分、不入账
 [PASS] 并发 144 个写请求无 5xx/400（实际状态 {200, 409}）
 [PASS] 并发后 reorg 账本不变量成立
 [PASS] 并发后 triple 账本不变量成立
 [PASS] 操作顺序号单调可查
 
-== 结果：27 通过，0 失败 ==
+== 结果：41 通过，0 失败 ==
 
 ############################################################
-# pytest (24 cases, incl. 10-thread HTTP + engine concurrency)
+# pytest（含回执窗口/缺号/冲突/迁移/并发，共 48 用例）
 ############################################################
-........................                                                 [100%]
-24 passed in 8.01s
+................................................                         [100%]
+48 passed in 11.29s
 
 ############################################################
-# multi-process SQLite stress (separate memory locks)
+# 多进程 SQLite 压测（独立进程锁，检验 BEGIN IMMEDIATE 串行）
 ############################################################
 scenario=reorg invariant_ok=True ops=85
 scenario=math invariant_ok=True ops=1
 scenario=triple invariant_ok=True ops=17
+scenario=backfill invariant_ok=True ops=1
 sqlite integrity_check = ok
 == 多进程压测 PASS：4 进程 x 25 操作 = 100 次写 ==

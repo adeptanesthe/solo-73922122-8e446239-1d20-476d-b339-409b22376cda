@@ -1,13 +1,19 @@
 {% extends "base.html" %}
+{% set OP_LABELS = {
+  'seed': '播种样例', 'select_tip': '选择链尖', 'update_settings': '调整 K/N',
+  'pay': '单笔付款', 'pay_all': '一键付清', 'reset': '重置样例',
+  'submit_receipts': '登记回执',
+} %}
 {% block title %}操作顺序 · {{ s.scenario.name }}{% endblock %}
 {% block content %}
 <div class="panel">
   <h2>一致操作顺序</h2>
   <p class="muted small" style="margin-top:0">
-    每个写操作（选链尖 / 改 K,N / 付款 / 重置）在
+    每个写操作（选链尖 / 改 K,N / 付款 / 登记回执 / 重置）在
     <span class="mono">threading 写锁 + SQLite BEGIN IMMEDIATE</span>
     的同一临界区内完成“读状态 → 计算 → 写账本”，提交后在此留下单调递增的操作号。
     多个页面/并发请求同时操作时，效果等价于按操作号顺序串行执行。
+    回执与分账在同一个“登记回执”操作内一并生效；同号冲突的整批回滚不会留下操作号。
   </p>
   {% if s.ops %}
   <div class="table-scroll">
@@ -20,7 +26,7 @@
       <tr>
         <td class="mono"><b>#{{ o.id }}</b></td>
         <td class="small mono">{{ o.created_at }}</td>
-        <td><span class="badge info">{{ o.kind }}</span></td>
+        <td><span class="badge info">{{ OP_LABELS.get(o.kind, o.kind) }}</span></td>
         <td>
           {% if o.status == 'applied' %}<span class="badge ok">applied</span>
           {% else %}<span class="badge bad">{{ o.status }}</span>{% endif %}

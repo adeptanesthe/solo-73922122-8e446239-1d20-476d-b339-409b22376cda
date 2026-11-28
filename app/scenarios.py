@@ -91,6 +91,42 @@ SCENARIOS: List[dict] = [
             ("R5", "R4", 5, 0,  None, "R 链尖（最高）"),
         ],
     },
+    {
+        # 矿池断线后校验回执乱序补到：结算员在逐块分成页粘贴回执，
+        # 引擎按“截止号（含）往前第 N 份有效份额”定窗口、按缺号区间暂缓分账。
+        "code": "backfill",
+        "name": "断线补录 · 回执窗口与暂缓分账",
+        "subtitle": "粘贴校验回执：幂等重送、冲突整批退回、缺号区间拦账、十亿截止号稀疏分账",
+        "description": (
+            "4 名矿工 seq1..12 循环登记（1,2,3,4 三遍）。默认链尖 B3、K=2、N=5，"
+            "主奖励块 B2(1003 聪, 截止号12) 已成熟但没有任何回执，暂缓分账。"
+            "在逐块分成页把乱序补到的回执逐批粘贴：同号原样重送只登记一次、"
+            "同号内容冲突整批退回；窗口从截止号往前数第 5 份有效份额起步，"
+            "窗口内缺号按连续区间列出（作废号算已有回执），补齐后自动按最大余数法分账。"
+            "竞争块 D2 演示补录期间先换链/调参/付款；E2 截止号 10 亿，只凭稀疏回执即可分账；"
+            "F2 回执齐备却全部作废，标明无份额可分。"
+        ),
+        "default_k": 2,
+        "default_n": 5,
+        "default_tip_label": "B3",
+        # 老样例播种时把份额自动登记为有效回执；本样例不播种，回执全部由页面/API 补录。
+        "seed_receipts": False,
+        "miners": [(1, "矿工甲"), (2, "矿工乙"), (3, "矿工丙"), (4, "矿工丁")],
+        "shares": [1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4],
+        "blocks": [
+            # label, parent, height, reward_sats, cutoff, note
+            ("G",  None, 0, 0,    None,        "创世块"),
+            ("B1", "G",  1, 0,    None,        ""),
+            ("B2", "B1", 2, 1003, 12,          "主奖励块：回执补齐才分账（含 1 张作废回执）"),
+            ("B3", "B2", 3, 0,    None,        "B 链链尖（默认）"),
+            ("D2", "B1", 2, 600,  8,           "竞争链奖励块：补录期间可先换链"),
+            ("D3", "D2", 3, 0,    None,        "D 链链尖"),
+            ("E2", "B1", 2, 777,  1_000_000_000, "十亿截止号：只按稀疏回执分账，不逐号扫描"),
+            ("E3", "E2", 3, 0,    None,        "E 链链尖"),
+            ("F2", "B1", 2, 400,  4,           "回执齐备却全部作废：无份额可分"),
+            ("F3", "F2", 3, 0,    None,        "F 链链尖"),
+        ],
+    },
 ]
 
 SCENARIO_BY_CODE: Dict[str, dict] = {s["code"]: s for s in SCENARIOS}
@@ -148,6 +184,11 @@ def load_static_data(conn: sqlite3.Connection, spec: dict) -> None:
         )
         block_id_by_label[label] = cur.lastrowid
 
+    # 老样例（seed_receipts 缺省为 True）：把窗口内已登记份额直接登记成有效回执，
+    # 行为与改造前完全一致；断线补录样例显式关闭，回执全部由结算员粘贴补录。
+    if spec.get("seed_receipts", True):
+        ensure_seed_receipts(conn, spec)
+
     tip_id = block_id_by_label[spec["default_tip_label"]]
     conn.execute(
         """INSERT INTO state(scenario_code, tip_block_id, conf_k, window_n, updated_at)
@@ -156,10 +197,46 @@ def load_static_data(conn: sqlite3.Connection, spec: dict) -> None:
     )
 
 
+def ensure_seed_receipts(conn: sqlite3.Connection, spec: dict) -> int:
+    """为老样例幂等补播有效回执（用于旧库升级：receipts 表刚由迁移建出）。
+
+    仅对 seed_receipts 缺省开启的样例、且其奖励块尚缺回执时，按 shares 登记
+    来源 'seed' 的有效回执。INSERT OR IGNORE 保证重复执行不产生重复行。
+    返回新补登记的回执条数。
+    """
+    if not spec.get("seed_receipts", True):
+        return 0
+    code = spec["code"]
+    share_rows = conn.execute(
+        "SELECT seq, miner_id FROM shares WHERE scenario_code=? ORDER BY seq", (code,)
+    ).fetchall()
+    share_miner_by_seq = {int(r["seq"]): int(r["miner_id"]) for r in share_rows}
+    inserted = 0
+    blocks = conn.execute(
+        "SELECT id, cutoff, reward_sats FROM blocks WHERE scenario_code=?", (code,)
+    ).fetchall()
+    for b in blocks:
+        if int(b["reward_sats"]) <= 0 or b["cutoff"] is None:
+            continue
+        for seq in range(1, int(b["cutoff"]) + 1):
+            miner_id = share_miner_by_seq.get(seq)
+            if miner_id is None:
+                continue
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO receipts
+                   (scenario_code, block_id, seq, miner_id, verdict, source,
+                    created_op_id, created_at)
+                   VALUES(?,?,?,?,'valid','seed',NULL,?)""",
+                (code, b["id"], seq, miner_id, now_iso()),
+            )
+            inserted += cur.rowcount or 0
+    return inserted
+
+
 def delete_dynamic_data(conn: sqlite3.Connection, code: str) -> None:
     """清空某场景的演练数据（保留 scenarios 定义），用于重置。"""
     for table in (
-        "payments", "journal", "block_settlements", "ops",
+        "payments", "journal", "block_settlements", "receipts", "ops",
         "state", "shares", "blocks", "miners",
     ):
         conn.execute(f"DELETE FROM {table} WHERE scenario_code = ?", (code,))

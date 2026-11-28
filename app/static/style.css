@@ -187,3 +187,22 @@ form.inline { display: inline; }
 .footer-note { color: var(--muted); font-size: 12.5px; text-align: center; margin-top: 26px; }
 .table-scroll { overflow-x: auto; }
 hr.sep { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
+
+/* 回执粘贴区 */
+.receipt-box {
+  padding: 14px 18px; border-bottom: 1px solid var(--line);
+  background: #fbfdff; display: flex; flex-direction: column; gap: 10px;
+}
+.receipt-summary { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.receipt-form { display: flex; flex-direction: column; gap: 6px; }
+.receipt-form textarea {
+  width: 100%; min-height: 96px; max-width: 720px;
+  font-family: var(--mono); font-size: 13px; line-height: 1.55;
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; resize: vertical;
+}
+.receipt-form textarea:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
+.receipt-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+table.grid.compact { font-size: 12.5px; max-width: 720px; }
+table.grid.compact th, table.grid.compact td { padding: 5px 10px; }
+table.grid tr.out-window { opacity: .55; background: #f8fafc; }
+table.grid tr.in-window td:first-child { border-left: 3px solid var(--brand); }

@@ -20,6 +20,9 @@
       {% endif %}
       {% if n.settlement_status == 'active' %}<span class="badge ok">已分账</span>
       {% elif n.settlement_status == 'reversed' %}<span class="badge bad">分成已扣回</span>{% endif %}
+      {% if n.receipt_status == 'pending' %}<span class="badge warn">回执缺号·暂缓</span>
+      {% elif n.receipt_status == 'no_valid_shares' %}<span class="badge bad">无有效份额</span>
+      {% elif n.receipt_status == 'complete' %}<span class="badge info">回执齐备</span>{% endif %}
       {% if n.id == s.state.tip_block_id %}<span class="badge info">当前链尖</span>{% endif %}
       {% if n.id != s.state.tip_block_id %}
       <form class="inline" method="post" action="{{ url_for('web.ui_select_tip', code=s.scenario.code) }}">

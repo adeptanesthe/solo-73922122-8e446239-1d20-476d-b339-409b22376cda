@@ -69,7 +69,7 @@ def main():
     conn = connect(db_path)
     ok = True
     try:
-        for code in ("reorg", "math", "triple"):
+        for code in ("reorg", "math", "triple", "backfill"):
             snap = engine.build_snapshot(conn, code)
             print(f"scenario={code} invariant_ok={snap['invariant_ok']} "
                   f"ops={len(snap['ops'])}")
